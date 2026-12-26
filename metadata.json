@@ -1,0 +1,6 @@
+{
+  "name": "Zema Live",
+  "description": "Accessible Ethiopian, Amharic, and international FM radio and TV player with battery-saving audio-only TV mode and data saver controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,105 @@
+<resources>
+    <string name="app_name">Zema Live</string>
+    <string name="app_name_amharic">ዜማ ላይቭ</string>
+    <string name="app_tagline">Ethiopian &amp; World Radio &amp; TV</string>
+
+    <!-- Navigation -->
+    <string name="nav_radio">Radio</string>
+    <string name="nav_tv">TV</string>
+    <string name="nav_favorites">Saved</string>
+    <string name="nav_settings">Saver</string>
+
+    <!-- Status & Live Regions -->
+    <string name="status_idle">Ready to play</string>
+    <string name="status_buffering">Buffering stream…</string>
+    <string name="status_playing">Live now</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_error">Stream unavailable. Tap retry or choose backup.</string>
+    <string name="mode_audio_only">Audio Only</string>
+    <string name="mode_video">Video On</string>
+    <string name="mode_data_saver">Data Saver</string>
+    <string name="mode_screen_curtain">Screen Curtain</string>
+    <string name="notification_channel_name">Live Broadcast Playback</string>
+    <string name="notification_channel_desc">Controls for Zema Live FM radio and TV audio playback</string>
+
+    <!-- Accessibility Actions -->
+    <string name="cd_play_station">Play %1$s</string>
+    <string name="cd_pause_station">Pause %1$s</string>
+    <string name="cd_stop_playback">Stop playback</string>
+    <string name="cd_prev_station">Previous station</string>
+    <string name="cd_next_station">Next station</string>
+    <string name="cd_toggle_favorite">Toggle favorite for %1$s</string>
+    <string name="cd_toggle_audio_only">Switch between Audio Only and Video mode</string>
+    <string name="cd_open_player">Open full player controls</string>
+    <string name="cd_close_player">Collapse player</string>
+    <string name="cd_add_station">Add custom stream URL</string>
+    <string name="cd_refresh_directory">Refresh live station directory</string>
+    <string name="cd_search_stations">Search stations by name, language, or city</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_screen_curtain">Activate OLED battery saving screen curtain</string>
+    <string name="cd_hero_banner">Zema Live nocturnal soundwave banner</string>
+    <string name="cd_sleep_timer">Set sleep timer</string>
+
+    <!-- UI Labels -->
+    <string name="hero_title">Listen Lighter.\nStay Connected.</string>
+    <string name="hero_subtitle">Amharic, Ethiopian &amp; global broadcasts built for TalkBack and low battery.</string>
+    <string name="filter_all">All</string>
+    <string name="filter_ethiopia">Ethiopian</string>
+    <string name="filter_amharic">Amharic</string>
+    <string name="filter_international">World</string>
+    <string name="filter_news">News</string>
+    <string name="filter_music">Music &amp; Culture</string>
+    <string name="search_placeholder">Search stations or አማርኛ…</string>
+    <string name="tv_audio_banner_title">TV Audio-Only Mode Active</string>
+    <string name="tv_audio_banner_body">Video decoding is disabled to protect your battery and save up to 90% mobile data.</string>
+    <string name="empty_favorites_title">No saved stations yet</string>
+    <string name="empty_favorites_body">Tap the star icon on any FM radio or TV station for one-tap access here.</string>
+    <string name="empty_search_title">No matching stations</string>
+    <string name="empty_search_body">Try another keyword or clear your filters to browse all broadcasts.</string>
+    <string name="btn_retry">Retry</string>
+    <string name="btn_refresh">Refresh Live List</string>
+    <string name="btn_add_custom">Add Stream</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_delete">Remove</string>
+    <string name="curtain_hint">Screen Curtain Active\nDouble-tap anywhere to wake screen.\nAudio keeps playing.</string>
+    <string name="sleep_off">Off</string>
+    <string name="data_used_session">Session Data</string>
+    <string name="est_saved_session">Data Saved (Est.)</string>
+    <string name="settings_title">Data, Battery &amp; Accessibility</string>
+    <string name="settings_subtitle">Tuned for low-bandwidth networks, long listening, and screen readers.</string>
+    <string name="setting_audio_only_tv">Audio-Only TV by Default</string>
+    <string name="setting_audio_only_tv_desc">Never download TV video tracks unless you switch Video On. Saves battery and mobile data.</string>
+    <string name="setting_data_saver">Aggressive Data Saver</string>
+    <string name="setting_data_saver_desc">Uses compact buffers, prefers lower bitrate streams, and stops remote image downloads.</string>
+    <string name="setting_oled_black">Pure OLED Black Mode</string>
+    <string name="setting_oled_black_desc">Turns off dark pixels completely to save screen battery while keeping crisp gold text.</string>
+    <string name="setting_high_contrast_light">High-Contrast Daylight Theme</string>
+    <string name="setting_high_contrast_light_desc">Switch between battery-saving dark mode and bold daylight contrast.</string>
+    <string name="setting_bilingual_labels">Show Amharic &amp; English Titles</string>
+    <string name="setting_bilingual_labels_desc">Announce both Amharic and English names clearly for bilingual screen readers.</string>
+    <string name="setting_large_controls">Extra-Large Touch Controls</string>
+    <string name="setting_large_controls_desc">Expands buttons and spacing for effortless eyes-free navigation.</string>
+    <string name="setting_auto_reconnect">Smart Auto-Reconnect</string>
+    <string name="setting_auto_reconnect_desc">Automatically retries dropped streams with gentle backoff to preserve battery.</string>
+    <string name="setting_talkback_verbosity">Voice-Friendly Announcements</string>
+    <string name="setting_talkback_verbosity_desc">Speaks station changes, buffering state, and timer updates through TalkBack.</string>
+    <string name="setting_sleep_timer">Sleep Timer</string>
+    <string name="setting_compatibility_title">Device Compatibility</string>
+    <string name="setting_compatibility_body">Runs on Android 7.0 (API 24) through Android 16+ across 32-bit and 64-bit ARM &amp; x86 devices (pure Kotlin Media3 engine with no restricted native splits).</string>
+    <string name="dialog_add_title">Add Custom FM or TV Stream</string>
+    <string name="dialog_station_name">Station name</string>
+    <string name="dialog_station_name_am">Amharic name (optional)</string>
+    <string name="dialog_stream_url">Stream URL (https://… .m3u8, .mp3, .aac)</string>
+    <string name="dialog_station_type">Broadcast type</string>
+    <string name="dialog_invalid_url">Please enter a valid http:// or https:// stream URL.</string>
+    <string name="dialog_invalid_name">Please enter a station name.</string>
+    <string name="type_radio">FM Radio</string>
+    <string name="type_tv">TV Station</string>
+    <string name="tv_audio_only_explainer">Audio-only mode active • Video disabled</string>
+    <string name="tv_video_explainer">Live video active • Uses more battery &amp; data</string>
+    <string name="backup_stream_label">Try Backup Stream</string>
+    <string name="directory_updated">Updated live station directory</string>
+    <string name="directory_offline">Showing built-in verified catalog (offline mode)</string>
+    <string name="refreshing_stations">Syncing live stations…</string>
+</resources>
