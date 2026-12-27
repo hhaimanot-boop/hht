@@ -36,13 +36,16 @@ class ZemaApplication : Application() {
             .followSslRedirects(true)
             .build()
 
-        // Dedicated fast-start live streaming client (no call timeout, quick connect/failover, keep-alive pool)
+        // Dedicated continuous live-streaming client:
+        // - 8s connect timeout so dead mirrors fail promptly
+        // - 20s read timeout so slow live servers do not drop mid-stream
+        // - infinite callTimeout for continuous radio/TV playback
         streamHttpClient = OkHttpClient.Builder()
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)
-            .connectionPool(ConnectionPool(6, 2, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(5, 3, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)

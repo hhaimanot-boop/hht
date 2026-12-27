@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -28,11 +29,11 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
- * Fast-start background Media3 service:
- * - Starts audio in ~500 ms using compact LoadControl + chunkless HLS preparation
- * - Uses a dedicated streaming OkHttpClient with browser-compatible User-Agent to avoid server throttling/blocks
- * - True Audio-Only TV mode (disables video track download cleanly without stalling audio)
- * - Uses AUDIO_CONTENT_TYPE_MUSIC so TalkBack speech does not stall media startup
+ * Stable, low-latency, anti-stutter Media3 playback service:
+ * - No illegal HTTP/2 "Connection: keep-alive" header (fixes HTTPS/CDN resets and on/off drops)
+ * - Balanced LoadControl: 1.0s initial start, 15s–50s cushion, 3.5s rebuffer recovery (stops on/off cycling)
+ * - Seamless HLS chunkless preparation with 6 automatic segment retries on transient network jitter
+ * - True Audio-Only TV mode without mid-stream bitrate jumping or TalkBack audio-focus conflicts
  * - Compatible with Android 7.0 (API 24) through Android 16+ across ARM/ARM64/x86
  */
 @OptIn(UnstableApi::class)
@@ -54,33 +55,37 @@ class ZemaPlaybackService : MediaSessionService() {
         }
         trackSelector = selector
 
-        // Fast-start buffer configuration: audio begins in ~0.5s with quick rebuffer recovery
+        // Balanced anti-stutter buffer:
+        // - Starts quickly (1.0s)
+        // - Holds a steady 15s–50s buffer cushion so mobile jitter does not cause on/off cutouts
+        // - After a rebuffer, waits for 3.5s before resuming so playback stops cycling on and off
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 6_000,
-                /* maxBufferMs = */ 20_000,
-                /* bufferForPlaybackMs = */ 500,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
-            .setBackBuffer(0, false)
+            .setBackBuffer(5_000, false)
             .build()
 
+        // Let OkHttp manage HTTP/1.1 & HTTP/2 connection headers automatically (RFC 9113 safe)
         val dataSourceFactory = OkHttpDataSource.Factory(app.streamHttpClient)
             .setUserAgent(BROWSER_USER_AGENT)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Accept" to "*/*",
-                    "Connection" to "keep-alive",
-                ),
-            )
+            .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
+
+        val retryPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
 
         val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
             .setAllowChunklessPreparation(true)
+            .setLoadErrorHandlingPolicy(retryPolicy)
+
         val defaultFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(retryPolicy)
 
-        val fastMediaSourceFactory = object : MediaSource.Factory {
+        val mediaSourceFactory = object : MediaSource.Factory {
             override fun setDrmSessionManagerProvider(drmSessionManagerProvider: DrmSessionManagerProvider): MediaSource.Factory {
                 hlsFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
                 defaultFactory.setDrmSessionManagerProvider(drmSessionManagerProvider)
@@ -108,7 +113,7 @@ class ZemaPlaybackService : MediaSessionService() {
             }
         }
 
-        // MUSIC content type avoids AudioFocus speech stalls when TalkBack is active
+        // MUSIC content type prevents TalkBack speech focus from stalling or cutting media start
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -117,7 +122,7 @@ class ZemaPlaybackService : MediaSessionService() {
         val player = ExoPlayer.Builder(this)
             .setTrackSelector(selector)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(fastMediaSourceFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -148,15 +153,11 @@ class ZemaPlaybackService : MediaSessionService() {
             .setAllowMultipleAdaptiveSelections(true)
             .setForceLowestBitrate(false)
             .apply {
+                // Only constrain video size (never disrupt steady audio bitrates mid-stream)
                 if (!audioOnly && dataSaver) {
                     setMaxVideoSize(640, 360)
                 } else {
                     clearVideoSizeConstraints()
-                }
-                if (dataSaver) {
-                    setMaxAudioBitrate(96_000)
-                } else {
-                    setMaxAudioBitrate(Int.MAX_VALUE)
                 }
             }
             .build()
@@ -191,7 +192,6 @@ class ZemaPlaybackService : MediaSessionService() {
             startIndex: Int,
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-            // Apply audio-only/data-saver mode synchronously BEFORE ExoPlayer starts preparing
             val extras = mediaItems.firstOrNull()?.mediaMetadata?.extras
             if (extras != null && (extras.containsKey(KEY_AUDIO_ONLY) || extras.containsKey(KEY_DATA_SAVER))) {
                 applyStreamConstraintsIfChanged(

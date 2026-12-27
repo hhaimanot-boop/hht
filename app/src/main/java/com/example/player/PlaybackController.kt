@@ -31,9 +31,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates MediaController connection to ZemaPlaybackService, fast backup failover,
- * sleep timer, real TrafficStats session data usage meter, audio-only TV mode,
- * and polite TalkBack state announcements.
+ * Coordinates MediaController connection to ZemaPlaybackService, clean live-edge recovery,
+ * fast backup failover, sleep timer, real TrafficStats session data meter, audio-only TV mode,
+ * and deduplicated TalkBack announcements so speech never interrupts playing audio.
  */
 class PlaybackController(
     context: Context,
@@ -59,6 +59,7 @@ class PlaybackController(
     private var audioOnlyTvDefault: Boolean = true
     private var voiceAnnouncementsEnabled: Boolean = true
     private var reconnectAttempts: Int = 0
+    private var announcedStationKey: String = ""
     private var pendingStation: Station? = null
     private var pendingForceAudioOnly: Boolean? = null
     private var pendingUseBackup: Boolean = false
@@ -68,14 +69,17 @@ class PlaybackController(
             val station = _uiState.value.currentStation
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
-                    _uiState.update {
-                        it.copy(status = PlaybackStatus.Buffering)
-                    }
+                    _uiState.update { it.copy(status = PlaybackStatus.Buffering) }
                 }
                 Player.STATE_READY -> {
                     reconnectAttempts = 0
                     val isPlaying = mediaController?.isPlaying == true
                     val status = if (isPlaying) PlaybackStatus.Playing else PlaybackStatus.Paused
+                    val stationKey = "${station?.id}_${_uiState.value.isAudioOnlyTv}"
+                    val shouldAnnounce = isPlaying && station != null && announcedStationKey != stationKey
+                    if (shouldAnnounce) {
+                        announcedStationKey = stationKey
+                    }
                     val modeText = if (station?.type == StationType.TV && _uiState.value.isAudioOnlyTv) {
                         " in audio-only mode"
                     } else {
@@ -84,10 +88,10 @@ class PlaybackController(
                     _uiState.update {
                         it.copy(
                             status = status,
-                            liveAnnouncement = if (isPlaying && station != null) {
+                            liveAnnouncement = if (shouldAnnounce && station != null) {
                                 announce("Playing ${station.name}$modeText")
                             } else {
-                                it.liveAnnouncement
+                                ""
                             },
                         )
                     }
@@ -113,13 +117,20 @@ class PlaybackController(
                 station != null -> PlaybackStatus.Paused
                 else -> PlaybackStatus.Idle
             }
+            // Do not re-announce pause/play during brief buffering flickers
+            val explicitPause = !isPlaying && station != null &&
+                newStatus is PlaybackStatus.Paused &&
+                mediaController?.playWhenReady == false
+            if (explicitPause) {
+                announcedStationKey = ""
+            }
             _uiState.update {
                 it.copy(
                     status = newStatus,
-                    liveAnnouncement = if (!isPlaying && station != null && newStatus is PlaybackStatus.Paused) {
+                    liveAnnouncement = if (explicitPause && station != null) {
                         announce("Paused ${station.name}")
                     } else {
-                        it.liveAnnouncement
+                        ""
                     },
                 )
             }
@@ -127,9 +138,17 @@ class PlaybackController(
 
         override fun onPlayerError(error: PlaybackException) {
             val station = _uiState.value.currentStation
+
+            // Recover immediately when live HLS window slips behind instead of looping on expired segments
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && station != null) {
+                mediaController?.seekToDefaultPosition()
+                mediaController?.prepare()
+                mediaController?.playWhenReady = true
+                return
+            }
+
             val hasBackup = !station?.backupStreamUrl.isNullOrBlank() && !_uiState.value.usingBackupStream
 
-            // Switch to backup stream almost immediately instead of waiting 2-4 seconds
             if (hasBackup && station != null) {
                 reconnectJob?.cancel()
                 reconnectJob = scope.launch {
@@ -145,17 +164,13 @@ class PlaybackController(
                 return
             }
 
-            if (autoReconnectEnabled && reconnectAttempts < 2 && station != null) {
+            if (autoReconnectEnabled && reconnectAttempts < 3 && station != null) {
                 reconnectAttempts++
                 reconnectJob?.cancel()
                 reconnectJob = scope.launch {
-                    _uiState.update {
-                        it.copy(
-                            status = PlaybackStatus.Buffering,
-                            liveAnnouncement = announce("Reconnecting ${station.name}"),
-                        )
-                    }
-                    delay(700L * reconnectAttempts)
+                    _uiState.update { it.copy(status = PlaybackStatus.Buffering) }
+                    delay(1_000L * reconnectAttempts)
+                    mediaController?.seekToDefaultPosition()
                     mediaController?.prepare()
                     mediaController?.playWhenReady = true
                 }
@@ -234,6 +249,7 @@ class PlaybackController(
         if (!useBackup) {
             reconnectAttempts = 0
         }
+        announcedStationKey = ""
 
         val effectiveAudioOnly = forceAudioOnly ?: when (station.type) {
             StationType.TV -> audioOnlyTvDefault
@@ -285,6 +301,8 @@ class PlaybackController(
         val isHls = url.contains(".m3u8", ignoreCase = true) ||
             (url.contains("playlist", ignoreCase = true) && station.type == StationType.TV)
 
+        // Do NOT force aggressive LiveConfiguration offsets: let HLS streams use their native target duration
+        // so ExoPlayer never chases expired segments or oscillates on/off.
         val itemBuilder = MediaItem.Builder()
             .setMediaId(station.id)
             .setUri(Uri.parse(url))
@@ -292,15 +310,8 @@ class PlaybackController(
 
         if (isHls) {
             itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            itemBuilder.setLiveConfiguration(
-                MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(3_000L)
-                    .setMinOffsetMs(1_500L)
-                    .build(),
-            )
         }
 
-        // Start playback immediately with no redundant custom-command stall before prepare
         controller.playWhenReady = true
         controller.setMediaItem(itemBuilder.build())
         controller.prepare()
@@ -322,6 +333,7 @@ class PlaybackController(
 
     fun stop() {
         reconnectJob?.cancel()
+        announcedStationKey = ""
         mediaController?.stop()
         mediaController?.clearMediaItems()
         _uiState.update {
@@ -342,12 +354,12 @@ class PlaybackController(
     }
 
     fun setAudioOnlyTv(enabled: Boolean) {
+        announcedStationKey = ""
         _uiState.update {
             it.copy(
                 isAudioOnlyTv = enabled,
                 liveAnnouncement = announce(
-                    if (enabled) "Audio-only mode on. Video disabled to save battery and data."
-                    else "Video mode on.",
+                    if (enabled) "Audio-only mode on." else "Video mode on.",
                 ),
             )
         }
