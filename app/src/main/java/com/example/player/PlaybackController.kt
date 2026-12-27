@@ -9,6 +9,7 @@ import android.os.Process
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -30,9 +31,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates MediaController connection to ZemaPlaybackService, sleep timer,
- * real TrafficStats session data usage meter, audio-only TV mode, and polite
- * TalkBack state announcements.
+ * Coordinates MediaController connection to ZemaPlaybackService, fast backup failover,
+ * sleep timer, real TrafficStats session data usage meter, audio-only TV mode,
+ * and polite TalkBack state announcements.
  */
 class PlaybackController(
     context: Context,
@@ -59,6 +60,7 @@ class PlaybackController(
     private var voiceAnnouncementsEnabled: Boolean = true
     private var reconnectAttempts: Int = 0
     private var pendingStation: Station? = null
+    private var pendingForceAudioOnly: Boolean? = null
     private var pendingUseBackup: Boolean = false
 
     private val playerListener = object : Player.Listener {
@@ -67,10 +69,7 @@ class PlaybackController(
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     _uiState.update {
-                        it.copy(
-                            status = PlaybackStatus.Buffering,
-                            liveAnnouncement = announce("Buffering ${station?.name.orEmpty()}"),
-                        )
+                        it.copy(status = PlaybackStatus.Buffering)
                     }
                 }
                 Player.STATE_READY -> {
@@ -86,7 +85,7 @@ class PlaybackController(
                         it.copy(
                             status = status,
                             liveAnnouncement = if (isPlaying && station != null) {
-                                announce("Now playing ${station.name}$modeText")
+                                announce("Playing ${station.name}$modeText")
                             } else {
                                 it.liveAnnouncement
                             },
@@ -130,6 +129,22 @@ class PlaybackController(
             val station = _uiState.value.currentStation
             val hasBackup = !station?.backupStreamUrl.isNullOrBlank() && !_uiState.value.usingBackupStream
 
+            // Switch to backup stream almost immediately instead of waiting 2-4 seconds
+            if (hasBackup && station != null) {
+                reconnectJob?.cancel()
+                reconnectJob = scope.launch {
+                    _uiState.update {
+                        it.copy(
+                            status = PlaybackStatus.Buffering,
+                            liveAnnouncement = announce("Switching ${station.name} to backup stream"),
+                        )
+                    }
+                    delay(250L)
+                    playStation(station, forceAudioOnly = _uiState.value.isAudioOnlyTv, useBackup = true)
+                }
+                return
+            }
+
             if (autoReconnectEnabled && reconnectAttempts < 2 && station != null) {
                 reconnectAttempts++
                 reconnectJob?.cancel()
@@ -137,16 +152,12 @@ class PlaybackController(
                     _uiState.update {
                         it.copy(
                             status = PlaybackStatus.Buffering,
-                            liveAnnouncement = announce("Connection dropped. Reconnecting ${station.name}"),
+                            liveAnnouncement = announce("Reconnecting ${station.name}"),
                         )
                     }
-                    delay(2000L * reconnectAttempts)
-                    if (hasBackup) {
-                        playStation(station, useBackup = true)
-                    } else {
-                        mediaController?.prepare()
-                        mediaController?.play()
-                    }
+                    delay(700L * reconnectAttempts)
+                    mediaController?.prepare()
+                    mediaController?.playWhenReady = true
                 }
                 return
             }
@@ -154,8 +165,8 @@ class PlaybackController(
             _uiState.update {
                 it.copy(
                     status = PlaybackStatus.Error(
-                        message = "Could not reach stream. Check connection or try backup.",
-                        hasBackup = hasBackup,
+                        message = "Could not reach stream (${error.errorCodeName}). Tap retry or try another station.",
+                        hasBackup = !station?.backupStreamUrl.isNullOrBlank(),
                     ),
                     liveAnnouncement = announce("Stream unavailable for ${station?.name.orEmpty()}"),
                 )
@@ -170,18 +181,32 @@ class PlaybackController(
         controllerFuture = future
         future.addListener(
             {
-                runCatching { future.get() }.onSuccess { controller ->
-                    mediaController = controller
-                    _playerFlow.value = controller
-                    controller.addListener(playerListener)
-                    pushStreamMode()
-                    pendingStation?.let { st ->
-                        val backup = pendingUseBackup
-                        pendingStation = null
-                        pendingUseBackup = false
-                        playStation(st, useBackup = backup)
+                runCatching { future.get() }
+                    .onSuccess { controller ->
+                        mediaController = controller
+                        _playerFlow.value = controller
+                        controller.addListener(playerListener)
+                        pushStreamMode()
+                        pendingStation?.let { st ->
+                            val audioOnly = pendingForceAudioOnly
+                            val backup = pendingUseBackup
+                            pendingStation = null
+                            pendingForceAudioOnly = null
+                            pendingUseBackup = false
+                            playStation(st, forceAudioOnly = audioOnly, useBackup = backup)
+                        }
                     }
-                }
+                    .onFailure {
+                        controllerFuture = null
+                        _uiState.update {
+                            it.copy(
+                                status = PlaybackStatus.Error(
+                                    message = "Audio service could not start. Tap retry.",
+                                    hasBackup = false,
+                                ),
+                            )
+                        }
+                    }
             },
             ContextCompat.getMainExecutor(appContext),
         )
@@ -194,16 +219,21 @@ class PlaybackController(
         autoReconnect: Boolean,
         voiceAnnouncements: Boolean,
     ) {
+        val dataSaverChanged = this.dataSaverEnabled != dataSaverEnabled
         this.audioOnlyTvDefault = audioOnlyTvDefault
         this.dataSaverEnabled = dataSaverEnabled
         this.autoReconnectEnabled = autoReconnect
         this.voiceAnnouncementsEnabled = voiceAnnouncements
-        pushStreamMode()
+        if (dataSaverChanged) {
+            pushStreamMode()
+        }
     }
 
     fun playStation(station: Station, forceAudioOnly: Boolean? = null, useBackup: Boolean = false) {
         reconnectJob?.cancel()
-        reconnectAttempts = 0
+        if (!useBackup) {
+            reconnectAttempts = 0
+        }
 
         val effectiveAudioOnly = forceAudioOnly ?: when (station.type) {
             StationType.TV -> audioOnlyTvDefault
@@ -222,22 +252,23 @@ class PlaybackController(
                 status = PlaybackStatus.Buffering,
                 isAudioOnlyTv = effectiveAudioOnly,
                 usingBackupStream = useBackup,
-                liveAnnouncement = announce(
-                    "Connecting to ${station.name}" +
-                        if (station.type == StationType.TV && effectiveAudioOnly) " in audio-only battery saver mode" else "",
-                ),
+                liveAnnouncement = announce("Starting ${station.name}"),
             )
         }
 
         val controller = mediaController
         if (controller == null) {
             pendingStation = station
+            pendingForceAudioOnly = effectiveAudioOnly
             pendingUseBackup = useBackup
             connect()
             return
         }
 
-        pushStreamMode(overrideAudioOnly = effectiveAudioOnly)
+        val extras = Bundle().apply {
+            putBoolean(ZemaPlaybackService.KEY_AUDIO_ONLY, effectiveAudioOnly)
+            putBoolean(ZemaPlaybackService.KEY_DATA_SAVER, dataSaverEnabled)
+        }
 
         val metadata = MediaMetadata.Builder()
             .setTitle(station.name)
@@ -248,17 +279,31 @@ class PlaybackController(
                 },
             )
             .setStation(station.name)
+            .setExtras(extras)
             .build()
 
-        val item = MediaItem.Builder()
+        val isHls = url.contains(".m3u8", ignoreCase = true) ||
+            (url.contains("playlist", ignoreCase = true) && station.type == StationType.TV)
+
+        val itemBuilder = MediaItem.Builder()
             .setMediaId(station.id)
             .setUri(Uri.parse(url))
             .setMediaMetadata(metadata)
-            .build()
 
-        controller.setMediaItem(item)
+        if (isHls) {
+            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            itemBuilder.setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(3_000L)
+                    .setMinOffsetMs(1_500L)
+                    .build(),
+            )
+        }
+
+        // Start playback immediately with no redundant custom-command stall before prepare
+        controller.playWhenReady = true
+        controller.setMediaItem(itemBuilder.build())
         controller.prepare()
-        controller.play()
     }
 
     fun togglePlayPause() {
@@ -270,7 +315,7 @@ class PlaybackController(
             if (controller.playbackState == Player.STATE_IDLE || _uiState.value.status is PlaybackStatus.Error) {
                 playStation(station, forceAudioOnly = _uiState.value.isAudioOnlyTv, useBackup = _uiState.value.usingBackupStream)
             } else {
-                controller.play()
+                controller.playWhenReady = true
             }
         }
     }
@@ -371,7 +416,6 @@ class PlaybackController(
                         state.isAudioOnlyTv
 
                 val addedSec = if (isPlayingTvAudioOnly) 1L else 0L
-                // Conservative SD video stream (~1.5 Mbps ≈ 187.5 KB/s) minus audio (~96 kbps ≈ 12 KB/s) = ~175 KB/s saved
                 val savedBytes = (state.audioOnlySecondsPlayed + addedSec) * 175_000L
 
                 _uiState.update {

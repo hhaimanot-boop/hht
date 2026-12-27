@@ -8,12 +8,15 @@ import com.example.data.RemoteDirectoryFetcher
 import com.example.data.SettingsRepository
 import com.example.data.StationDatabase
 import com.example.data.StationRepository
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class ZemaApplication : Application() {
 
     lateinit var okHttpClient: OkHttpClient
+        private set
+    lateinit var streamHttpClient: OkHttpClient
         private set
     lateinit var settingsRepository: SettingsRepository
         private set
@@ -24,9 +27,23 @@ class ZemaApplication : Application() {
         super.onCreate()
         createNotificationChannel()
 
+        // General API / directory refresh client
         okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        // Dedicated fast-start live streaming client (no call timeout, quick connect/failover, keep-alive pool)
+        streamHttpClient = OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(6, 2, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
