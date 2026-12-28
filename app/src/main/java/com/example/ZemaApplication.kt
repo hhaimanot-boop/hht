@@ -27,25 +27,27 @@ class ZemaApplication : Application() {
         super.onCreate()
         createNotificationChannel()
 
-        // General API / directory refresh client
+        // General API / directory refresh client (generous for weak 2G/3G networks)
         okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
 
-        // Dedicated continuous live-streaming client:
-        // - 8s connect timeout so dead mirrors fail promptly
-        // - 20s read timeout so slow live servers do not drop mid-stream
-        // - infinite callTimeout for continuous radio/TV playback
+        // Dedicated weak-network resilient streaming client:
+        // - 12s connect timeout survives slow mobile DNS/TLS handshakes
+        // - 30s read timeout survives congested HLS/Icecast delays
+        // - 20s HTTP/2 ping keeps mobile carrier NAT sockets alive
+        // - infinite callTimeout for continuous radio/TV listening
         streamHttpClient = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.SECONDS)
-            .connectionPool(ConnectionPool(5, 3, TimeUnit.MINUTES))
+            .pingInterval(20, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)

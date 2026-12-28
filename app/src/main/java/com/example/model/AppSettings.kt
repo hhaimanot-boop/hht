@@ -3,6 +3,7 @@ package com.example.model
 data class AppSettings(
     val audioOnlyTvDefault: Boolean = true,
     val dataSaverEnabled: Boolean = true,
+    val weakNetworkMode: Boolean = true,
     val pureOledBlack: Boolean = true,
     val highContrastLight: Boolean = false,
     val bilingualLabels: Boolean = true,

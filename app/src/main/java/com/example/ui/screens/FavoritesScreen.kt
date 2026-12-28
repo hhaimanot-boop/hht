@@ -44,7 +44,7 @@ fun FavoritesScreen(
     onPlayStation: (Station) -> Unit,
     onToggleFavorite: (Station) -> Unit,
     onEditCustom: (Station) -> Unit,
-    onRemoveCustom: (String) -> Unit,
+    onDeleteStation: (Station) -> Unit,
     onAddStationClick: () -> Unit,
     onSearchChange: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -63,7 +63,7 @@ fun FavoritesScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Saved Stations (${favorites.size})",
+                    text = "Favorite Stations (${favorites.size})",
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.semantics { heading() },
@@ -124,7 +124,7 @@ fun FavoritesScreen(
                     onPlayClick = { onPlayStation(station) },
                     onFavoriteClick = { onToggleFavorite(station) },
                     onEditCustomClick = if (station.isCustom) ({ onEditCustom(station) }) else null,
-                    onRemoveCustomClick = if (station.isCustom) ({ onRemoveCustom(station.id) }) else null,
+                    onDeleteClick = { onDeleteStation(station) },
                 )
             }
         }

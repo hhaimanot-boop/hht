@@ -17,6 +17,7 @@ data class PlaybackUiState(
     val sessionBytesUsed: Long = 0L,
     val estimatedBytesSaved: Long = 0L,
     val audioOnlySecondsPlayed: Long = 0L,
+    val networkStatusLabel: String = "Online",
     val liveAnnouncement: String = "",
 ) {
     val isPlayingOrBuffering: Boolean

@@ -2,6 +2,10 @@ package com.example.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.Uri
 import android.os.Bundle
@@ -20,6 +24,8 @@ import com.example.model.PlaybackUiState
 import com.example.model.Station
 import com.example.model.StationType
 import com.google.common.util.concurrent.ListenableFuture
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,15 +37,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates MediaController connection to ZemaPlaybackService, clean live-edge recovery,
- * fast backup failover, sleep timer, real TrafficStats session data meter, audio-only TV mode,
- * and deduplicated TalkBack announcements so speech never interrupts playing audio.
+ * Coordinates MediaController connection, real ConnectivityManager auto-resume when
+ * signal returns after dropping offline, fast backup failover, sleep timer, TrafficStats
+ * data meter, audio-only TV mode, and deduplicated TalkBack announcements.
  */
 class PlaybackController(
     context: Context,
     private val scope: CoroutineScope,
 ) {
     private val appContext = context.applicationContext
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
 
@@ -55,14 +64,64 @@ class PlaybackController(
 
     private var baselineRxBytes: Long = TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L)
     private var dataSaverEnabled: Boolean = true
+    private var weakNetworkMode: Boolean = true
     private var autoReconnectEnabled: Boolean = true
     private var audioOnlyTvDefault: Boolean = true
     private var voiceAnnouncementsEnabled: Boolean = true
+
     private var reconnectAttempts: Int = 0
     private var announcedStationKey: String = ""
+    private var resumeOnNetworkAvailable: Boolean = false
+    private var networkCallbackRegistered: Boolean = false
+    private var isNetworkAvailable: Boolean = true
+
     private var pendingStation: Station? = null
     private var pendingForceAudioOnly: Boolean? = null
     private var pendingUseBackup: Boolean = false
+    private var pendingForceAutoDetect: Boolean = false
+    private var pendingForceHttpFallback: Boolean = false
+    private var skipMimeHintOnRetry: Boolean = false
+    private var triedHttpFallback: Boolean = false
+    private var triedFullFallbackFromAudioOnly: Boolean = false
+    private var isUsingAudioOnlyVariant: Boolean = false
+    private var currentPlayingUrl: String = ""
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            isNetworkAvailable = true
+            updateNetworkStatusLabel()
+            if (resumeOnNetworkAvailable && autoReconnectEnabled) {
+                resumeOnNetworkAvailable = false
+                val station = _uiState.value.currentStation ?: return
+                scope.launch(Dispatchers.Main.immediate) {
+                    _uiState.update {
+                        it.copy(
+                            status = PlaybackStatus.Buffering,
+                            liveAnnouncement = announce("Signal back. Resuming ${station.name}"),
+                        )
+                    }
+                    reconnectAttempts = 0
+                    val controller = mediaController
+                    if (controller != null) {
+                        controller.seekToDefaultPosition()
+                        controller.prepare()
+                        controller.playWhenReady = true
+                    } else {
+                        playStation(station, forceAudioOnly = _uiState.value.isAudioOnlyTv)
+                    }
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            updateNetworkStatusLabel()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            isNetworkAvailable = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            updateNetworkStatusLabel()
+        }
+    }
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -73,6 +132,7 @@ class PlaybackController(
                 }
                 Player.STATE_READY -> {
                     reconnectAttempts = 0
+                    resumeOnNetworkAvailable = false
                     val isPlaying = mediaController?.isPlaying == true
                     val status = if (isPlaying) PlaybackStatus.Playing else PlaybackStatus.Paused
                     val stationKey = "${station?.id}_${_uiState.value.isAudioOnlyTv}"
@@ -117,12 +177,12 @@ class PlaybackController(
                 station != null -> PlaybackStatus.Paused
                 else -> PlaybackStatus.Idle
             }
-            // Do not re-announce pause/play during brief buffering flickers
             val explicitPause = !isPlaying && station != null &&
                 newStatus is PlaybackStatus.Paused &&
                 mediaController?.playWhenReady == false
             if (explicitPause) {
                 announcedStationKey = ""
+                resumeOnNetworkAvailable = false
             }
             _uiState.update {
                 it.copy(
@@ -137,19 +197,94 @@ class PlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val station = _uiState.value.currentStation
+            val station = _uiState.value.currentStation ?: return
 
-            // Recover immediately when live HLS window slips behind instead of looping on expired segments
-            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW && station != null) {
+            // If device is offline, pause retry storms and wait cleanly for signal return
+            if (!checkOnlineNow()) {
+                resumeOnNetworkAvailable = autoReconnectEnabled
+                _uiState.update {
+                    it.copy(
+                        status = PlaybackStatus.Error(
+                            message = "Waiting for network signal. Playback will resume automatically.",
+                            hasBackup = !station.backupStreamUrl.isNullOrBlank(),
+                        ),
+                        liveAnnouncement = announce("Signal lost. Waiting for network."),
+                    )
+                }
+                return
+            }
+
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                 mediaController?.seekToDefaultPosition()
                 mediaController?.prepare()
                 mediaController?.playWhenReady = true
                 return
             }
 
-            val hasBackup = !station?.backupStreamUrl.isNullOrBlank() && !_uiState.value.usingBackupStream
+            // If an HTTPS station fails with an SSL hostname/expiry/trust error, retry once over HTTP
+            if (!triedHttpFallback &&
+                currentPlayingUrl.startsWith("https://", ignoreCase = true) &&
+                isSslError(error)
+            ) {
+                triedHttpFallback = true
+                reconnectJob?.cancel()
+                reconnectJob = scope.launch {
+                    _uiState.update { it.copy(status = PlaybackStatus.Buffering) }
+                    delay(200L)
+                    playStation(
+                        station = station,
+                        forceAudioOnly = _uiState.value.isAudioOnlyTv,
+                        useBackup = _uiState.value.usingBackupStream,
+                        forceAutoDetect = skipMimeHintOnRetry,
+                        forceHttpFallback = true,
+                    )
+                }
+                return
+            }
 
-            if (hasBackup && station != null) {
+            // If forced HLS/MIME hint failed parsing, retry once using auto-detection
+            if (!skipMimeHintOnRetry &&
+                (error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)
+            ) {
+                skipMimeHintOnRetry = true
+                reconnectJob?.cancel()
+                reconnectJob = scope.launch {
+                    _uiState.update { it.copy(status = PlaybackStatus.Buffering) }
+                    delay(200L)
+                    playStation(
+                        station = station,
+                        forceAudioOnly = _uiState.value.isAudioOnlyTv,
+                        useBackup = _uiState.value.usingBackupStream,
+                        forceAutoDetect = true,
+                        forceHttpFallback = triedHttpFallback,
+                    )
+                }
+                return
+            }
+
+            // If a lightweight tracks-a1 audio-only variant failed, fall back to full muxed streamUrl
+            if (isUsingAudioOnlyVariant && !triedFullFallbackFromAudioOnly) {
+                triedFullFallbackFromAudioOnly = true
+                reconnectJob?.cancel()
+                reconnectJob = scope.launch {
+                    _uiState.update { it.copy(status = PlaybackStatus.Buffering) }
+                    delay(250L)
+                    playStation(
+                        station = station,
+                        forceAudioOnly = _uiState.value.isAudioOnlyTv,
+                        useBackup = false,
+                        forceHttpFallback = triedHttpFallback,
+                        skipAudioOnlyVariant = true,
+                    )
+                }
+                return
+            }
+
+            val hasBackup = station.backupStreamUrl.isNotBlank() &&
+                !_uiState.value.usingBackupStream &&
+                !isUsingAudioOnlyVariant
+            if (hasBackup) {
                 reconnectJob?.cancel()
                 reconnectJob = scope.launch {
                     _uiState.update {
@@ -158,18 +293,23 @@ class PlaybackController(
                             liveAnnouncement = announce("Switching ${station.name} to backup stream"),
                         )
                     }
-                    delay(250L)
+                    delay(300L)
                     playStation(station, forceAudioOnly = _uiState.value.isAudioOnlyTv, useBackup = true)
                 }
                 return
             }
 
-            if (autoReconnectEnabled && reconnectAttempts < 3 && station != null) {
+            val maxRetries = if (weakNetworkMode) 4 else 3
+            val isNetworkError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+            if (autoReconnectEnabled && isNetworkError && reconnectAttempts < maxRetries) {
                 reconnectAttempts++
                 reconnectJob?.cancel()
                 reconnectJob = scope.launch {
                     _uiState.update { it.copy(status = PlaybackStatus.Buffering) }
-                    delay(1_000L * reconnectAttempts)
+                    val backoffMs = (1_500L * reconnectAttempts).coerceAtMost(6_000L)
+                    delay(backoffMs)
                     mediaController?.seekToDefaultPosition()
                     mediaController?.prepare()
                     mediaController?.playWhenReady = true
@@ -177,19 +317,27 @@ class PlaybackController(
                 return
             }
 
+            resumeOnNetworkAvailable = autoReconnectEnabled && isNetworkError
+            val friendlyMessage = if (isNetworkError) {
+                "Weak signal interrupted stream (${error.errorCodeName}). Tap retry or wait for stronger signal."
+            } else {
+                "Stream unavailable or link changed (${error.errorCodeName}). Try backup or update URL."
+            }
             _uiState.update {
                 it.copy(
                     status = PlaybackStatus.Error(
-                        message = "Could not reach stream (${error.errorCodeName}). Tap retry or try another station.",
-                        hasBackup = !station?.backupStreamUrl.isNullOrBlank(),
+                        message = friendlyMessage,
+                        hasBackup = station.backupStreamUrl.isNotBlank(),
                     ),
-                    liveAnnouncement = announce("Stream unavailable for ${station?.name.orEmpty()}"),
+                    liveAnnouncement = announce("Stream interrupted for ${station.name}"),
                 )
             }
         }
     }
 
     fun connect() {
+        registerNetworkCallbackIfNeeded()
+        updateNetworkStatusLabel()
         if (controllerFuture != null) return
         val token = SessionToken(appContext, ComponentName(appContext, ZemaPlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
@@ -205,10 +353,20 @@ class PlaybackController(
                         pendingStation?.let { st ->
                             val audioOnly = pendingForceAudioOnly
                             val backup = pendingUseBackup
+                            val autoDetect = pendingForceAutoDetect
+                            val httpFallback = pendingForceHttpFallback
                             pendingStation = null
                             pendingForceAudioOnly = null
                             pendingUseBackup = false
-                            playStation(st, forceAudioOnly = audioOnly, useBackup = backup)
+                            pendingForceAutoDetect = false
+                            pendingForceHttpFallback = false
+                            playStation(
+                                station = st,
+                                forceAudioOnly = audioOnly,
+                                useBackup = backup,
+                                forceAutoDetect = autoDetect,
+                                forceHttpFallback = httpFallback,
+                            )
                         }
                     }
                     .onFailure {
@@ -231,23 +389,37 @@ class PlaybackController(
     fun updateSettings(
         audioOnlyTvDefault: Boolean,
         dataSaverEnabled: Boolean,
+        weakNetworkMode: Boolean,
         autoReconnect: Boolean,
         voiceAnnouncements: Boolean,
     ) {
-        val dataSaverChanged = this.dataSaverEnabled != dataSaverEnabled
+        val streamConstraintsChanged = this.dataSaverEnabled != dataSaverEnabled ||
+            this.weakNetworkMode != weakNetworkMode
         this.audioOnlyTvDefault = audioOnlyTvDefault
         this.dataSaverEnabled = dataSaverEnabled
+        this.weakNetworkMode = weakNetworkMode
         this.autoReconnectEnabled = autoReconnect
         this.voiceAnnouncementsEnabled = voiceAnnouncements
-        if (dataSaverChanged) {
+        if (streamConstraintsChanged) {
             pushStreamMode()
         }
     }
 
-    fun playStation(station: Station, forceAudioOnly: Boolean? = null, useBackup: Boolean = false) {
+    fun playStation(
+        station: Station,
+        forceAudioOnly: Boolean? = null,
+        useBackup: Boolean = false,
+        forceAutoDetect: Boolean = false,
+        forceHttpFallback: Boolean = false,
+        skipAudioOnlyVariant: Boolean = false,
+    ) {
         reconnectJob?.cancel()
-        if (!useBackup) {
+        resumeOnNetworkAvailable = false
+        skipMimeHintOnRetry = forceAutoDetect
+        triedHttpFallback = forceHttpFallback
+        if (!useBackup && !forceAutoDetect && !forceHttpFallback && !skipAudioOnlyVariant) {
             reconnectAttempts = 0
+            triedFullFallbackFromAudioOnly = false
         }
         announcedStationKey = ""
 
@@ -256,19 +428,38 @@ class PlaybackController(
             StationType.RADIO -> true
         }
 
-        val url = if (useBackup && station.backupStreamUrl.isNotBlank()) {
-            station.backupStreamUrl
-        } else {
-            station.streamUrl
-        }
+        val hasAudioOnlyVariant = station.type == StationType.TV &&
+            station.backupStreamUrl.contains("tracks-a1/", ignoreCase = true)
 
+        val rawUrl = when {
+            useBackup && station.backupStreamUrl.isNotBlank() -> {
+                isUsingAudioOnlyVariant = false
+                station.backupStreamUrl
+            }
+            effectiveAudioOnly && hasAudioOnlyVariant && !skipAudioOnlyVariant -> {
+                isUsingAudioOnlyVariant = true
+                station.backupStreamUrl
+            }
+            else -> {
+                isUsingAudioOnlyVariant = false
+                station.streamUrl
+            }
+        }
+        val url = if (forceHttpFallback && rawUrl.startsWith("https://", ignoreCase = true)) {
+            "http://" + rawUrl.removePrefix("https://")
+        } else {
+            rawUrl
+        }
+        currentPlayingUrl = url
+
+        val silentRetry = forceAutoDetect || forceHttpFallback || skipAudioOnlyVariant
         _uiState.update {
             it.copy(
                 currentStation = station,
                 status = PlaybackStatus.Buffering,
                 isAudioOnlyTv = effectiveAudioOnly,
                 usingBackupStream = useBackup,
-                liveAnnouncement = announce("Starting ${station.name}"),
+                liveAnnouncement = if (silentRetry) "" else announce("Starting ${station.name}"),
             )
         }
 
@@ -277,6 +468,8 @@ class PlaybackController(
             pendingStation = station
             pendingForceAudioOnly = effectiveAudioOnly
             pendingUseBackup = useBackup
+            pendingForceAutoDetect = forceAutoDetect
+            pendingForceHttpFallback = forceHttpFallback
             connect()
             return
         }
@@ -284,6 +477,8 @@ class PlaybackController(
         val extras = Bundle().apply {
             putBoolean(ZemaPlaybackService.KEY_AUDIO_ONLY, effectiveAudioOnly)
             putBoolean(ZemaPlaybackService.KEY_DATA_SAVER, dataSaverEnabled)
+            putBoolean(ZemaPlaybackService.KEY_WEAK_NETWORK, weakNetworkMode)
+            putBoolean(ZemaPlaybackService.KEY_FORCE_AUTO_DETECT, forceAutoDetect)
         }
 
         val metadata = MediaMetadata.Builder()
@@ -298,11 +493,9 @@ class PlaybackController(
             .setExtras(extras)
             .build()
 
-        val isHls = url.contains(".m3u8", ignoreCase = true) ||
-            (url.contains("playlist", ignoreCase = true) && station.type == StationType.TV)
+        val isHls = !forceAutoDetect &&
+            url.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
 
-        // Do NOT force aggressive LiveConfiguration offsets: let HLS streams use their native target duration
-        // so ExoPlayer never chases expired segments or oscillates on/off.
         val itemBuilder = MediaItem.Builder()
             .setMediaId(station.id)
             .setUri(Uri.parse(url))
@@ -321,6 +514,7 @@ class PlaybackController(
         val controller = mediaController ?: return
         val station = _uiState.value.currentStation ?: return
         if (controller.isPlaying || controller.playbackState == Player.STATE_BUFFERING) {
+            resumeOnNetworkAvailable = false
             controller.pause()
         } else {
             if (controller.playbackState == Player.STATE_IDLE || _uiState.value.status is PlaybackStatus.Error) {
@@ -333,6 +527,7 @@ class PlaybackController(
 
     fun stop() {
         reconnectJob?.cancel()
+        resumeOnNetworkAvailable = false
         announcedStationKey = ""
         mediaController?.stop()
         mediaController?.clearMediaItems()
@@ -355,6 +550,10 @@ class PlaybackController(
 
     fun setAudioOnlyTv(enabled: Boolean) {
         announcedStationKey = ""
+        val station = _uiState.value.currentStation
+        val hasAudioOnlyVariant = station != null &&
+            station.type == StationType.TV &&
+            station.backupStreamUrl.contains("tracks-a1/", ignoreCase = true)
         _uiState.update {
             it.copy(
                 isAudioOnlyTv = enabled,
@@ -363,7 +562,24 @@ class PlaybackController(
                 ),
             )
         }
-        pushStreamMode(overrideAudioOnly = enabled)
+        if (station != null && hasAudioOnlyVariant) {
+            playStation(station = station, forceAudioOnly = enabled)
+        } else {
+            pushStreamMode(overrideAudioOnly = enabled)
+        }
+    }
+
+    private fun isSslError(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        var depth = 0
+        while (cause != null && depth < 10) {
+            if (cause is SSLException || cause is CertPathValidatorException) {
+                return true
+            }
+            cause = cause.cause
+            depth++
+        }
+        return false
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -390,6 +606,7 @@ class PlaybackController(
                 remaining--
                 _uiState.update { it.copy(sleepTimerRemainingSec = remaining) }
             }
+            resumeOnNetworkAvailable = false
             mediaController?.pause()
             _uiState.update {
                 it.copy(
@@ -407,11 +624,60 @@ class PlaybackController(
         val args = Bundle().apply {
             putBoolean(ZemaPlaybackService.KEY_AUDIO_ONLY, audioOnly)
             putBoolean(ZemaPlaybackService.KEY_DATA_SAVER, dataSaverEnabled)
+            putBoolean(ZemaPlaybackService.KEY_WEAK_NETWORK, weakNetworkMode)
         }
         controller.sendCustomCommand(
             SessionCommand(ZemaPlaybackService.CMD_SET_STREAM_MODE, Bundle.EMPTY),
             args,
         )
+    }
+
+    private fun registerNetworkCallbackIfNeeded() {
+        if (networkCallbackRegistered) return
+        val cm = connectivityManager ?: return
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun checkOnlineNow(): Boolean {
+        val cm = connectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun updateNetworkStatusLabel() {
+        val cm = connectivityManager
+        val label = if (cm == null) {
+            "Online"
+        } else {
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            when {
+                caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> {
+                    isNetworkAvailable = false
+                    "Offline • Waiting for signal"
+                }
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                    isNetworkAvailable = true
+                    "Online • Wi-Fi"
+                }
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> {
+                    isNetworkAvailable = true
+                    "Online • Mobile Data"
+                }
+                else -> {
+                    isNetworkAvailable = true
+                    "Online"
+                }
+            }
+        }
+        _uiState.update { it.copy(networkStatusLabel = label) }
     }
 
     private fun startMetricsTicker() {
@@ -447,6 +713,10 @@ class PlaybackController(
         sleepTimerJob?.cancel()
         metricsJob?.cancel()
         reconnectJob?.cancel()
+        if (networkCallbackRegistered) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null

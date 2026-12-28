@@ -40,6 +40,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,7 +70,7 @@ fun StationCard(
     onFavoriteClick: () -> Unit,
     onAudioOnlyPlayClick: (() -> Unit)? = null,
     onEditCustomClick: (() -> Unit)? = null,
-    onRemoveCustomClick: (() -> Unit)? = null,
+    onDeleteClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val containerColor = if (isCurrent) {
@@ -91,7 +94,7 @@ fun StationCard(
     val a11yActions = buildList {
         add(
             CustomAccessibilityAction(
-                label = if (station.isFavorite) "Remove from saved favorites" else "Save to favorites",
+                label = if (station.isFavorite) "Remove from favorites" else "Add to favorites",
                 action = {
                     onFavoriteClick()
                     true
@@ -120,12 +123,12 @@ fun StationCard(
                 ),
             )
         }
-        if (station.isCustom && onRemoveCustomClick != null) {
+        if (onDeleteClick != null) {
             add(
                 CustomAccessibilityAction(
-                    label = "Remove custom station",
+                    label = "Delete station",
                     action = {
-                        onRemoveCustomClick()
+                        onDeleteClick()
                         true
                     },
                 ),
@@ -257,58 +260,75 @@ fun StationCard(
                 }
             }
 
-            // Action icons (unsized IconButtons guarantee >= 48.dp touch target)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (station.isCustom && onEditCustomClick != null) {
+            // Action icons in a 2-row cluster so titles keep wide room while every button stays >= 48.dp
+            Column(horizontalAlignment = Alignment.End) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val favLabel = stringResource(R.string.cd_favorite_station, station.name)
+                    val favState = stringResource(
+                        if (station.isFavorite) R.string.state_favorite_on else R.string.state_favorite_off,
+                    )
                     IconButton(
-                        onClick = onEditCustomClick,
-                        modifier = Modifier.testTag("edit_station_${station.id}"),
+                        onClick = onFavoriteClick,
+                        modifier = Modifier
+                            .testTag("fav_station_${station.id}")
+                            .semantics {
+                                role = Role.Switch
+                                toggleableState = if (station.isFavorite) ToggleableState.On else ToggleableState.Off
+                                contentDescription = favLabel
+                                stateDescription = favState
+                            },
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = "Edit ${station.name}",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(22.dp),
+                            imageVector = if (station.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = null,
+                            tint = if (station.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onPlayClick,
+                        modifier = Modifier.testTag("play_station_${station.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(
+                                if (isCurrent && isPlaying) R.string.cd_pause_station else R.string.cd_play_station,
+                                station.name,
+                            ),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp),
                         )
                     }
                 }
-                if (station.isCustom && onRemoveCustomClick != null) {
-                    IconButton(
-                        onClick = onRemoveCustomClick,
-                        modifier = Modifier.testTag("delete_station_${station.id}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Remove ${station.name}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp),
-                        )
+                if ((station.isCustom && onEditCustomClick != null) || onDeleteClick != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (station.isCustom && onEditCustomClick != null) {
+                            IconButton(
+                                onClick = onEditCustomClick,
+                                modifier = Modifier.testTag("edit_station_${station.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit ${station.name}",
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                        if (onDeleteClick != null) {
+                            IconButton(
+                                onClick = onDeleteClick,
+                                modifier = Modifier.testTag("delete_station_${station.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = stringResource(R.string.cd_delete_station, station.name),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
-                }
-                IconButton(
-                    onClick = onFavoriteClick,
-                    modifier = Modifier.testTag("fav_station_${station.id}"),
-                ) {
-                    Icon(
-                        imageVector = if (station.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                        contentDescription = stringResource(R.string.cd_toggle_favorite, station.name),
-                        tint = if (station.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onPlayClick,
-                    modifier = Modifier.testTag("play_station_${station.id}"),
-                ) {
-                    Icon(
-                        imageVector = if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            if (isCurrent && isPlaying) R.string.cd_pause_station else R.string.cd_play_station,
-                            station.name,
-                        ),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp),
-                    )
                 }
             }
         }

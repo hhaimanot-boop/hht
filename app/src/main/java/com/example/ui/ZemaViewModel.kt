@@ -74,6 +74,30 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
     private val _editingStation = MutableStateFlow<Station?>(null)
     val editingStation: StateFlow<Station?> = _editingStation.asStateFlow()
 
+    private val _stationPendingDelete = MutableStateFlow<Station?>(null)
+    val stationPendingDelete: StateFlow<Station?> = _stationPendingDelete.asStateFlow()
+
+    val hiddenStationCount: StateFlow<Int> = stationRepository.hiddenCountFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = 0,
+    )
+
+    val blockedStreamCount: StateFlow<Int> = stationRepository.blockedCountFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = 0,
+    )
+
+    private var announcementSeq = 0
+    private val _a11yAnnouncement = MutableStateFlow(0 to "")
+    val a11yAnnouncement: StateFlow<Pair<Int, String>> = _a11yAnnouncement.asStateFlow()
+
+    private fun announceForTalkBack(message: String) {
+        announcementSeq += 1
+        _a11yAnnouncement.value = announcementSeq to message
+    }
+
     val filteredRadioStations: StateFlow<List<Station>> = combine(
         allStations,
         _directoryState,
@@ -101,12 +125,14 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             stationRepository.ensureSeeded()
             playbackController.connect()
+            refreshLiveDirectory(silent = true)
         }
         viewModelScope.launch {
             settings.collect { prefs ->
                 playbackController.updateSettings(
                     audioOnlyTvDefault = prefs.audioOnlyTvDefault,
                     dataSaverEnabled = prefs.dataSaverEnabled,
+                    weakNetworkMode = prefs.weakNetworkMode,
                     autoReconnect = prefs.autoReconnect,
                     voiceAnnouncements = prefs.voiceAnnouncements,
                 )
@@ -151,23 +177,35 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
         _directoryState.value = _directoryState.value.copy(syncMessage = "")
     }
 
-    fun refreshLiveDirectory() {
+    fun refreshLiveDirectory(silent: Boolean = false) {
         if (_directoryState.value.isRefreshing) return
         viewModelScope.launch {
             _directoryState.value = _directoryState.value.copy(
                 isRefreshing = true,
-                syncMessage = "Syncing live Ethiopian & international stations…",
+                syncMessage = if (silent) {
+                    _directoryState.value.syncMessage
+                } else {
+                    "Syncing live Ethiopian & international stations…"
+                },
             )
             val result = stationRepository.refreshRemoteDirectory()
             result.onSuccess { count ->
                 _directoryState.value = _directoryState.value.copy(
                     isRefreshing = false,
-                    syncMessage = "Updated directory ($count stations ready)",
+                    syncMessage = if (silent) {
+                        _directoryState.value.syncMessage
+                    } else {
+                        "Updated directory ($count stations ready)"
+                    },
                 )
             }.onFailure {
                 _directoryState.value = _directoryState.value.copy(
                     isRefreshing = false,
-                    syncMessage = "Offline mode: using built-in verified catalog",
+                    syncMessage = if (silent) {
+                        _directoryState.value.syncMessage
+                    } else {
+                        "Offline mode: using built-in verified catalog"
+                    },
                 )
             }
         }
@@ -214,11 +252,26 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
     fun retryPlayback(useBackup: Boolean = false) = playbackController.retryCurrent(useBackup)
 
     fun toggleAudioOnlyTv() {
-        playbackController.setAudioOnlyTv(!playbackState.value.isAudioOnlyTv)
+        val enableAudioOnly = !playbackState.value.isAudioOnlyTv
+        playbackController.setAudioOnlyTv(enableAudioOnly)
+        announceForTalkBack(
+            if (enableAudioOnly) {
+                "TV Audio-Only on, video disabled"
+            } else {
+                "TV Video on, audio-only disabled"
+            },
+        )
     }
 
     fun setAudioOnlyTv(enabled: Boolean) {
         playbackController.setAudioOnlyTv(enabled)
+        announceForTalkBack(
+            if (enabled) {
+                "TV Audio-Only on, video disabled"
+            } else {
+                "TV Video on, audio-only disabled"
+            },
+        )
     }
 
     fun setSleepTimer(minutes: Int) {
@@ -227,7 +280,15 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFavorite(station: Station) {
+        val willBeFavorite = !station.isFavorite
         viewModelScope.launch { stationRepository.toggleFavorite(station.id) }
+        announceForTalkBack(
+            if (willBeFavorite) {
+                "${station.name}, Favorite on"
+            } else {
+                "${station.name}, Favorite off"
+            },
+        )
     }
 
     fun openAddStationDialog() {
@@ -279,15 +340,63 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
                 syncMessage = if (existingId != null) "Updated ${saved.name}" else "Added ${saved.name}",
             )
             if (playImmediately) {
-                playStation(saved)
+                playbackController.playStation(saved)
+                settingsRepository.setLastStationId(saved.id)
             }
         }
     }
 
-    fun removeCustomStation(stationId: String) {
+    fun requestDeleteStation(station: Station) {
+        _stationPendingDelete.value = station
+    }
+
+    fun dismissDeleteDialog() {
+        _stationPendingDelete.value = null
+    }
+
+    fun confirmDeleteStation() {
+        val station = _stationPendingDelete.value ?: return
+        _stationPendingDelete.value = null
         viewModelScope.launch {
-            stationRepository.removeCustomStation(stationId)
-            _directoryState.value = _directoryState.value.copy(syncMessage = "Removed custom station")
+            if (playbackState.value.currentStation?.id == station.id) {
+                playbackController.stop()
+                _isNowPlayingExpanded.value = false
+            }
+            stationRepository.deleteStation(station)
+            _directoryState.value = _directoryState.value.copy(
+                syncMessage = "Deleted ${station.name}",
+            )
+        }
+    }
+
+    fun restoreHiddenStations() {
+        viewModelScope.launch {
+            stationRepository.restoreHiddenStations()
+            _directoryState.value = _directoryState.value.copy(
+                syncMessage = "Restored removed stations",
+            )
+        }
+    }
+
+    fun blockDeadStation(station: Station) {
+        viewModelScope.launch {
+            if (playbackState.value.currentStation?.id == station.id) {
+                playbackController.stop()
+                _isNowPlayingExpanded.value = false
+            }
+            stationRepository.blockStation(station)
+            _directoryState.value = _directoryState.value.copy(
+                syncMessage = "Blocked ${station.name} from future syncs",
+            )
+        }
+    }
+
+    fun clearBlockedStreams() {
+        viewModelScope.launch {
+            stationRepository.clearBlockedUrls()
+            _directoryState.value = _directoryState.value.copy(
+                syncMessage = "Cleared dead-stream blacklist",
+            )
         }
     }
 
@@ -312,10 +421,21 @@ class ZemaViewModel(application: Application) : AndroidViewModel(application) {
     fun setAudioOnlyTvDefault(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setAudioOnlyTvDefault(enabled) }
         playbackController.setAudioOnlyTv(enabled)
+        announceForTalkBack(
+            if (enabled) {
+                "TV Audio-Only mode on, video disabled"
+            } else {
+                "TV Video mode on, audio-only disabled"
+            },
+        )
     }
 
     fun setDataSaverEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsRepository.setDataSaverEnabled(enabled) }
+    }
+
+    fun setWeakNetworkMode(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setWeakNetworkMode(enabled) }
     }
 
     fun setPureOledBlack(enabled: Boolean) {

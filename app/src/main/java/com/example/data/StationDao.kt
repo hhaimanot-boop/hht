@@ -23,6 +23,12 @@ interface StationDao {
     @Query("DELETE FROM stations WHERE id = :id AND isCustom = 1")
     suspend fun deleteCustom(id: String)
 
+    @Query("SELECT id FROM stations WHERE isCustom = 1")
+    suspend fun getCustomIds(): List<String>
+
+    @Query("DELETE FROM stations WHERE id IN (:ids) AND isCustom = 0")
+    suspend fun deleteNonCustomByIds(ids: List<String>)
+
     @Query("DELETE FROM stations WHERE isCustom = 0 AND isVerified = 0")
     suspend fun clearRemoteCache()
 }

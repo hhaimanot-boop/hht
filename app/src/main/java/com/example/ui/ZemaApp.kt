@@ -29,6 +29,9 @@ import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,12 +43,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -80,13 +86,26 @@ fun ZemaApp(viewModel: ZemaViewModel) {
     val isCurtainActive by viewModel.isScreenCurtainActive.collectAsStateWithLifecycle()
     val showAddDialog by viewModel.showAddStationDialog.collectAsStateWithLifecycle()
     val editingStation by viewModel.editingStation.collectAsStateWithLifecycle()
+    val stationPendingDelete by viewModel.stationPendingDelete.collectAsStateWithLifecycle()
+    val hiddenStationCount by viewModel.hiddenStationCount.collectAsStateWithLifecycle()
+    val blockedStreamCount by viewModel.blockedStreamCount.collectAsStateWithLifecycle()
+    val a11yAnnouncement by viewModel.a11yAnnouncement.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val rootView = LocalView.current
 
     LaunchedEffect(directoryState.syncMessage) {
         if (directoryState.syncMessage.isNotBlank()) {
             snackbarHostState.showSnackbar(directoryState.syncMessage)
             viewModel.clearSyncMessage()
+        }
+    }
+
+    LaunchedEffect(a11yAnnouncement.first) {
+        val message = a11yAnnouncement.second
+        if (message.isNotBlank()) {
+            @Suppress("DEPRECATION")
+            rootView.announceForAccessibility(message)
         }
     }
 
@@ -96,15 +115,17 @@ fun ZemaApp(viewModel: ZemaViewModel) {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Polite hidden live-region announcer for TalkBack playback updates
-        if (playbackState.liveAnnouncement.isNotBlank()) {
+        // Polite live-region announcer for TalkBack playback updates (non-zero size ensures delivery)
+        val combinedAnnouncement = a11yAnnouncement.second.ifBlank { playbackState.liveAnnouncement }
+        if (combinedAnnouncement.isNotBlank()) {
             Text(
-                text = "",
+                text = combinedAnnouncement,
                 modifier = Modifier
-                    .size(0.dp)
+                    .size(1.dp)
+                    .alpha(0f)
                     .semantics {
                         liveRegion = LiveRegionMode.Polite
-                        contentDescription = playbackState.liveAnnouncement
+                        contentDescription = combinedAnnouncement
                     },
             )
         }
@@ -169,10 +190,10 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                                         onPlayStation = { viewModel.playStation(it) },
                                         onToggleFavorite = viewModel::toggleFavorite,
                                         onEditCustom = viewModel::openEditStationDialog,
-                                        onRemoveCustom = viewModel::removeCustomStation,
+                                        onDeleteStation = viewModel::requestDeleteStation,
                                         onSearchChange = viewModel::setSearchQuery,
                                         onFilterSelected = viewModel::setFilter,
-                                        onRefreshClick = viewModel::refreshLiveDirectory,
+                                        onRefreshClick = { viewModel.refreshLiveDirectory() },
                                         onAddStationClick = viewModel::openAddStationDialog,
                                     )
                                     ZemaTab.TV -> TvScreen(
@@ -184,10 +205,10 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                                         onToggleFavorite = viewModel::toggleFavorite,
                                         onToggleAudioOnlyDefault = viewModel::setAudioOnlyTvDefault,
                                         onEditCustom = viewModel::openEditStationDialog,
-                                        onRemoveCustom = viewModel::removeCustomStation,
+                                        onDeleteStation = viewModel::requestDeleteStation,
                                         onSearchChange = viewModel::setSearchQuery,
                                         onFilterSelected = viewModel::setFilter,
-                                        onRefreshClick = viewModel::refreshLiveDirectory,
+                                        onRefreshClick = { viewModel.refreshLiveDirectory() },
                                         onAddStationClick = viewModel::openAddStationDialog,
                                     )
                                     ZemaTab.SAVED -> FavoritesScreen(
@@ -198,7 +219,7 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                                         onPlayStation = { viewModel.playStation(it) },
                                         onToggleFavorite = viewModel::toggleFavorite,
                                         onEditCustom = viewModel::openEditStationDialog,
-                                        onRemoveCustom = viewModel::removeCustomStation,
+                                        onDeleteStation = viewModel::requestDeleteStation,
                                         onAddStationClick = viewModel::openAddStationDialog,
                                         onSearchChange = viewModel::setSearchQuery,
                                     )
@@ -207,6 +228,7 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                                         playbackState = playbackState,
                                         onSetAudioOnlyTvDefault = viewModel::setAudioOnlyTvDefault,
                                         onSetDataSaver = viewModel::setDataSaverEnabled,
+                                        onSetWeakNetworkMode = viewModel::setWeakNetworkMode,
                                         onSetPureOledBlack = viewModel::setPureOledBlack,
                                         onSetHighContrastLight = viewModel::setHighContrastLight,
                                         onSetBilingualLabels = viewModel::setBilingualLabels,
@@ -214,8 +236,12 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                                         onSetAutoReconnect = viewModel::setAutoReconnect,
                                         onSetVoiceAnnouncements = viewModel::setVoiceAnnouncements,
                                         onSetSleepTimer = viewModel::setSleepTimer,
+                                        hiddenStationCount = hiddenStationCount,
+                                        blockedStreamCount = blockedStreamCount,
                                         onActivateScreenCurtain = viewModel::activateScreenCurtain,
                                         onAddStationClick = viewModel::openAddStationDialog,
+                                        onRestoreHiddenStations = viewModel::restoreHiddenStations,
+                                        onClearBlockedStreams = viewModel::clearBlockedStreams,
                                     )
                                 }
                             }
@@ -257,6 +283,9 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                 onToggleFavorite = viewModel::toggleFavorite,
                 onToggleAudioOnly = viewModel::setAudioOnlyTv,
                 onRetry = viewModel::retryPlayback,
+                onReplaceStreamUrl = viewModel::openEditStationDialog,
+                onDeleteStation = viewModel::requestDeleteStation,
+                onBlockStation = viewModel::blockDeadStation,
                 onActivateScreenCurtain = viewModel::activateScreenCurtain,
                 onSetSleepTimer = viewModel::setSleepTimer,
             )
@@ -269,6 +298,44 @@ fun ZemaApp(viewModel: ZemaViewModel) {
                 editingStation = editingStation,
                 onDismiss = viewModel::dismissAddStationDialog,
                 onSave = viewModel::saveCustomStation,
+            )
+        }
+
+        // Confirm Delete Station Dialog
+        stationPendingDelete?.let { station ->
+            AlertDialog(
+                onDismissRequest = viewModel::dismissDeleteDialog,
+                title = {
+                    Text(stringResource(R.string.dialog_delete_title, station.name))
+                },
+                text = {
+                    Text(
+                        stringResource(
+                            if (station.isCustom) R.string.dialog_delete_custom_body
+                            else R.string.dialog_delete_builtin_body,
+                        ),
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::confirmDeleteStation,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_station_button"),
+                    ) {
+                        Text(stringResource(R.string.btn_delete_station))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = viewModel::dismissDeleteDialog,
+                        modifier = Modifier.testTag("cancel_delete_station_button"),
+                    ) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                },
             )
         }
 

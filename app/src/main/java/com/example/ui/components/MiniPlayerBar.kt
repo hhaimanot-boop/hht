@@ -27,9 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,13 +126,23 @@ fun MiniPlayerBar(
             }
 
             if (station.type == StationType.TV) {
+                val audioOnlyState = stringResource(
+                    if (playbackState.isAudioOnlyTv) R.string.state_audio_only_on else R.string.state_audio_only_off,
+                )
                 IconButton(
                     onClick = onToggleAudioOnly,
-                    modifier = Modifier.testTag("mini_toggle_audio_only"),
+                    modifier = Modifier
+                        .testTag("mini_toggle_audio_only")
+                        .semantics {
+                            role = Role.Switch
+                            toggleableState = if (playbackState.isAudioOnlyTv) ToggleableState.On else ToggleableState.Off
+                            contentDescription = "TV Audio-Only mode"
+                            stateDescription = audioOnlyState
+                        },
                 ) {
                     Icon(
                         imageVector = if (playbackState.isAudioOnlyTv) Icons.Filled.Hearing else Icons.Filled.LiveTv,
-                        contentDescription = stringResource(R.string.cd_toggle_audio_only),
+                        contentDescription = null,
                         tint = if (playbackState.isAudioOnlyTv) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(24.dp),
                     )

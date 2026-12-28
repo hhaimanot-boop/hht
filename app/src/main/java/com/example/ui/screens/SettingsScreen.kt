@@ -20,10 +20,13 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brightness2
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -43,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -57,6 +61,7 @@ fun SettingsScreen(
     playbackState: PlaybackUiState,
     onSetAudioOnlyTvDefault: (Boolean) -> Unit,
     onSetDataSaver: (Boolean) -> Unit,
+    onSetWeakNetworkMode: (Boolean) -> Unit,
     onSetPureOledBlack: (Boolean) -> Unit,
     onSetHighContrastLight: (Boolean) -> Unit,
     onSetBilingualLabels: (Boolean) -> Unit,
@@ -64,8 +69,12 @@ fun SettingsScreen(
     onSetAutoReconnect: (Boolean) -> Unit,
     onSetVoiceAnnouncements: (Boolean) -> Unit,
     onSetSleepTimer: (Int) -> Unit,
+    hiddenStationCount: Int,
+    blockedStreamCount: Int,
     onActivateScreenCurtain: () -> Unit,
     onAddStationClick: () -> Unit,
+    onRestoreHiddenStations: () -> Unit,
+    onClearBlockedStreams: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -151,6 +160,32 @@ fun SettingsScreen(
                     Spacer(Modifier.size(8.dp))
                     Text("Add New FM Radio or TV Station Manually")
                 }
+                if (hiddenStationCount > 0) {
+                    OutlinedButton(
+                        onClick = onRestoreHiddenStations,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("settings_restore_stations_button"),
+                    ) {
+                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(stringResource(R.string.btn_restore_stations, hiddenStationCount))
+                    }
+                }
+                if (blockedStreamCount > 0) {
+                    OutlinedButton(
+                        onClick = onClearBlockedStreams,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("settings_clear_blacklist_button"),
+                    ) {
+                        Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(stringResource(R.string.btn_clear_blacklist, blockedStreamCount))
+                    }
+                }
             }
         }
 
@@ -235,6 +270,53 @@ fun SettingsScreen(
                         imageVector = Icons.Filled.Hearing,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                },
+            )
+        }
+
+        item(key = "network_status") {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {},
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SignalCellularAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = playbackState.networkStatusLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+
+        item(key = "toggle_weak_network") {
+            SettingToggleCard(
+                title = "Weak Network Mode",
+                description = "Uses lowest-bitrate streams, deeper anti-drop buffer, 10 automatic segment retries, and auto-resumes when signal returns.",
+                checked = settings.weakNetworkMode,
+                onCheckedChange = onSetWeakNetworkMode,
+                testTag = "switch_weak_network_mode",
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.SignalCellularAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp),
                     )
                 },
@@ -413,10 +495,12 @@ private fun SettingToggleCard(
     testTag: String,
     icon: (@Composable () -> Unit)? = null,
 ) {
+    val stateText = stringResource(if (checked) R.string.state_on else R.string.state_off)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag)
+            .semantics { stateDescription = stateText }
             .toggleable(
                 value = checked,
                 role = Role.Switch,

@@ -29,11 +29,12 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
- * Stable, low-latency, anti-stutter Media3 playback service:
- * - No illegal HTTP/2 "Connection: keep-alive" header (fixes HTTPS/CDN resets and on/off drops)
- * - Balanced LoadControl: 1.0s initial start, 15s–50s cushion, 3.5s rebuffer recovery (stops on/off cycling)
- * - Seamless HLS chunkless preparation with 6 automatic segment retries on transient network jitter
- * - True Audio-Only TV mode without mid-stream bitrate jumping or TalkBack audio-focus conflicts
+ * Weak-network resilient, low-battery Media3 playback service:
+ * - RFC 9113-safe HTTP/1.1 & HTTP/2 streaming (no illegal Connection header)
+ * - Deep mobile buffer cushion: 1.5s initial start, 20s–60s buffer, 4.5s rebuffer recovery
+ * - 10 automatic segment retries with smooth exponential backoff for flaky 2G/3G networks
+ * - Weak Network Mode selects lowest-bitrate HLS audio/video renditions cleanly
+ * - True Audio-Only TV mode disables video downloads completely
  * - Compatible with Android 7.0 (API 24) through Android 16+ across ARM/ARM64/x86
  */
 @OptIn(UnstableApi::class)
@@ -45,37 +46,42 @@ class ZemaPlaybackService : MediaSessionService() {
 
     private var currentAudioOnly: Boolean = true
     private var currentDataSaver: Boolean = true
+    private var currentWeakNetwork: Boolean = true
 
     override fun onCreate() {
         super.onCreate()
         val app = application as ZemaApplication
 
         val selector = DefaultTrackSelector(this).apply {
-            parameters = buildTrackParameters(audioOnly = currentAudioOnly, dataSaver = currentDataSaver)
+            parameters = buildTrackParameters(
+                audioOnly = currentAudioOnly,
+                dataSaver = currentDataSaver,
+                weakNetwork = currentWeakNetwork,
+            )
         }
         trackSelector = selector
 
-        // Balanced anti-stutter buffer:
-        // - Starts quickly (1.0s)
-        // - Holds a steady 15s–50s buffer cushion so mobile jitter does not cause on/off cutouts
-        // - After a rebuffer, waits for 3.5s before resuming so playback stops cycling on and off
+        // Weak-network friendly LoadControl:
+        // - Starts swiftly (1.5s) on good connections
+        // - Buffers 20s–60s ahead so weak 2G/3G gaps and cell handoffs do not cut playback
+        // - After a drop, rebuilds 4.5s before resuming so audio stops flapping on/off
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 50_000,
-                /* bufferForPlaybackMs = */ 1_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_500,
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_500,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
-            .setBackBuffer(5_000, false)
+            .setBackBuffer(6_000, false)
             .build()
 
-        // Let OkHttp manage HTTP/1.1 & HTTP/2 connection headers automatically (RFC 9113 safe)
         val dataSourceFactory = OkHttpDataSource.Factory(app.streamHttpClient)
             .setUserAgent(BROWSER_USER_AGENT)
             .setDefaultRequestProperties(mapOf("Accept" to "*/*"))
 
-        val retryPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
+        // Retry transient packet loss up to 10 times before bubbling an error up
+        val retryPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 10)
 
         val hlsFactory = HlsMediaSource.Factory(dataSourceFactory)
             .setAllowChunklessPreparation(true)
@@ -102,9 +108,15 @@ class ZemaPlaybackService : MediaSessionService() {
 
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
                 val uriString = mediaItem.localConfiguration?.uri?.toString().orEmpty()
+                val uriPath = uriString.substringBefore('?')
                 val mime = mediaItem.localConfiguration?.mimeType
+                val forceAutoDetect = mediaItem.mediaMetadata.extras
+                    ?.getBoolean(KEY_FORCE_AUTO_DETECT, false) == true
+                if (forceAutoDetect) {
+                    return defaultFactory.createMediaSource(mediaItem)
+                }
                 val isHls = mime.equals(MimeTypes.APPLICATION_M3U8, ignoreCase = true) ||
-                    uriString.contains(".m3u8", ignoreCase = true)
+                    uriPath.endsWith(".m3u8", ignoreCase = true)
                 return if (isHls) {
                     hlsFactory.createMediaSource(mediaItem)
                 } else {
@@ -113,7 +125,6 @@ class ZemaPlaybackService : MediaSessionService() {
             }
         }
 
-        // MUSIC content type prevents TalkBack speech focus from stalling or cutting media start
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -144,30 +155,46 @@ class ZemaPlaybackService : MediaSessionService() {
             .build()
     }
 
-    private fun buildTrackParameters(audioOnly: Boolean, dataSaver: Boolean) =
-        (trackSelector?.buildUponParameters()
-            ?: DefaultTrackSelector.Parameters.Builder(this))
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
-            .setAllowAudioMixedMimeTypeAdaptiveness(true)
-            .setAllowAudioMixedSampleRateAdaptiveness(true)
-            .setAllowMultipleAdaptiveSelections(true)
-            .setForceLowestBitrate(false)
-            .apply {
-                // Only constrain video size (never disrupt steady audio bitrates mid-stream)
-                if (!audioOnly && dataSaver) {
-                    setMaxVideoSize(640, 360)
-                } else {
-                    clearVideoSizeConstraints()
+    private fun buildTrackParameters(
+        audioOnly: Boolean,
+        dataSaver: Boolean,
+        weakNetwork: Boolean,
+    ) = (trackSelector?.buildUponParameters()
+        ?: DefaultTrackSelector.Parameters.Builder(this))
+        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+        .setAllowAudioMixedMimeTypeAdaptiveness(true)
+        .setAllowAudioMixedSampleRateAdaptiveness(true)
+        .setAllowMultipleAdaptiveSelections(true)
+        .setExceedAudioConstraintsIfNecessary(true)
+        .setExceedRendererCapabilitiesIfNecessary(true)
+        .setMaxAudioBitrate(if (weakNetwork) 64_000 else Int.MAX_VALUE)
+        .apply {
+            if (!audioOnly) {
+                when {
+                    weakNetwork -> setMaxVideoSize(426, 240)
+                    dataSaver -> setMaxVideoSize(640, 360)
+                    else -> clearVideoSizeConstraints()
                 }
+            } else {
+                clearVideoSizeConstraints()
             }
-            .build()
+        }
+        .build()
 
-    private fun applyStreamConstraintsIfChanged(audioOnly: Boolean, dataSaver: Boolean) {
-        if (currentAudioOnly == audioOnly && currentDataSaver == dataSaver) return
+    private fun applyStreamConstraintsIfChanged(
+        audioOnly: Boolean,
+        dataSaver: Boolean,
+        weakNetwork: Boolean,
+    ) {
+        if (currentAudioOnly == audioOnly &&
+            currentDataSaver == dataSaver &&
+            currentWeakNetwork == weakNetwork
+        ) return
         currentAudioOnly = audioOnly
         currentDataSaver = dataSaver
+        currentWeakNetwork = weakNetwork
         trackSelector?.let { selector ->
-            selector.parameters = buildTrackParameters(audioOnly, dataSaver)
+            selector.parameters = buildTrackParameters(audioOnly, dataSaver, weakNetwork)
         }
     }
 
@@ -193,10 +220,15 @@ class ZemaPlaybackService : MediaSessionService() {
             startPositionMs: Long,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
             val extras = mediaItems.firstOrNull()?.mediaMetadata?.extras
-            if (extras != null && (extras.containsKey(KEY_AUDIO_ONLY) || extras.containsKey(KEY_DATA_SAVER))) {
+            if (extras != null &&
+                (extras.containsKey(KEY_AUDIO_ONLY) ||
+                    extras.containsKey(KEY_DATA_SAVER) ||
+                    extras.containsKey(KEY_WEAK_NETWORK))
+            ) {
                 applyStreamConstraintsIfChanged(
                     audioOnly = extras.getBoolean(KEY_AUDIO_ONLY, currentAudioOnly),
                     dataSaver = extras.getBoolean(KEY_DATA_SAVER, currentDataSaver),
+                    weakNetwork = extras.getBoolean(KEY_WEAK_NETWORK, currentWeakNetwork),
                 )
             }
             return Futures.immediateFuture(
@@ -215,6 +247,7 @@ class ZemaPlaybackService : MediaSessionService() {
                     applyStreamConstraintsIfChanged(
                         audioOnly = args.getBoolean(KEY_AUDIO_ONLY, true),
                         dataSaver = args.getBoolean(KEY_DATA_SAVER, true),
+                        weakNetwork = args.getBoolean(KEY_WEAK_NETWORK, true),
                     )
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -248,6 +281,8 @@ class ZemaPlaybackService : MediaSessionService() {
         const val CMD_SET_STREAM_MODE = "com.example.player.SET_STREAM_MODE"
         const val KEY_AUDIO_ONLY = "audio_only"
         const val KEY_DATA_SAVER = "data_saver"
+        const val KEY_WEAK_NETWORK = "weak_network"
+        const val KEY_FORCE_AUTO_DETECT = "force_auto_detect"
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
     }

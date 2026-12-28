@@ -6,7 +6,7 @@
     <!-- Navigation -->
     <string name="nav_radio">Radio</string>
     <string name="nav_tv">TV</string>
-    <string name="nav_favorites">Saved</string>
+    <string name="nav_favorites">Favorite</string>
     <string name="nav_settings">Saver</string>
 
     <!-- Status & Live Regions -->
@@ -33,6 +33,7 @@
     <string name="cd_open_player">Open full player controls</string>
     <string name="cd_close_player">Collapse player</string>
     <string name="cd_add_station">Add custom stream URL</string>
+    <string name="cd_delete_station">Delete %1$s</string>
     <string name="cd_refresh_directory">Refresh live station directory</string>
     <string name="cd_search_stations">Search stations by name, language, or city</string>
     <string name="cd_clear_search">Clear search</string>
@@ -52,7 +53,7 @@
     <string name="search_placeholder">Search stations or አማርኛ…</string>
     <string name="tv_audio_banner_title">TV Audio-Only Mode Active</string>
     <string name="tv_audio_banner_body">Video decoding is disabled to protect your battery and save up to 90% mobile data.</string>
-    <string name="empty_favorites_title">No saved stations yet</string>
+    <string name="empty_favorites_title">No favorite stations yet</string>
     <string name="empty_favorites_body">Tap the star icon on any FM radio or TV station for one-tap access here.</string>
     <string name="empty_search_title">No matching stations</string>
     <string name="empty_search_body">Try another keyword or clear your filters to browse all broadcasts.</string>
@@ -99,7 +100,26 @@
     <string name="tv_audio_only_explainer">Audio-only mode active • Video disabled</string>
     <string name="tv_video_explainer">Live video active • Uses more battery &amp; data</string>
     <string name="backup_stream_label">Try Backup Stream</string>
+    <string name="btn_update_url">Update URL</string>
+    <string name="btn_delete_station">Delete Station</string>
+    <string name="btn_block_dead">Block Dead</string>
+    <string name="btn_restore_stations">Restore Removed Stations (%1$d)</string>
+    <string name="btn_clear_blacklist">Clear Dead-Stream Blacklist (%1$d)</string>
+    <string name="dialog_delete_title">Delete %1$s?</string>
+    <string name="dialog_delete_custom_body">This will permanently remove this custom station from your list and favorites.</string>
+    <string name="dialog_delete_builtin_body">This will remove this station from your lists and favorites. You can restore removed stations anytime from Saver settings.</string>
     <string name="directory_updated">Updated live station directory</string>
     <string name="directory_offline">Showing built-in verified catalog (offline mode)</string>
     <string name="refreshing_stations">Syncing live stations…</string>
+
+    <!-- TalkBack Toggle States -->
+    <string name="cd_favorite_station">Favorite %1$s</string>
+    <string name="state_favorite_on">On, in favorites</string>
+    <string name="state_favorite_off">Off, not in favorites</string>
+    <string name="state_audio_only_on">On, Audio Only enabled, Video disabled</string>
+    <string name="state_audio_only_off">Off, Video enabled, Audio Only disabled</string>
+    <string name="state_enabled">Enabled</string>
+    <string name="state_disabled">Disabled</string>
+    <string name="state_on">On</string>
+    <string name="state_off">Off</string>
 </resources>

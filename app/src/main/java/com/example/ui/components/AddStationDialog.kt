@@ -108,7 +108,11 @@ fun AddStationDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = if (editingStation != null) "Edit Custom Station" else "Add New Station Manually",
+                text = when {
+                    editingStation == null -> "Add New Station Manually"
+                    editingStation.isCustom -> "Edit Custom Station"
+                    else -> "Update Station URL"
+                },
                 style = MaterialTheme.typography.titleLarge,
             )
         },
@@ -331,7 +335,7 @@ fun AddStationDialog(
                     )
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        text = "Save to Favorites for quick access",
+                        text = "Add to Favorites for quick access",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

@@ -7,6 +7,8 @@ import com.example.model.StationType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -15,34 +17,73 @@ class StationRepository(
     private val settingsRepository: SettingsRepository,
     private val remoteFetcher: RemoteDirectoryFetcher,
 ) {
+    val hiddenCountFlow: Flow<Int> = settingsRepository.hiddenIdsFlow.map { it.size }
+    val blockedCountFlow: Flow<Int> = settingsRepository.blockedUrlsFlow.map { it.size }
+
     val stationsFlow: Flow<List<Station>> = combine(
         dao.observeAll(),
         settingsRepository.favoriteIdsFlow,
-    ) { entities, favoriteIds ->
-        if (entities.isEmpty()) {
+        settingsRepository.hiddenIdsFlow,
+        settingsRepository.blockedUrlsFlow,
+    ) { entities, favoriteIds, hiddenIds, blockedUrls ->
+        val source = if (entities.isEmpty()) {
             SeedStations.defaultStations.map { it.copy(isFavorite = favoriteIds.contains(it.id)) }
         } else {
             entities.map { it.toDomain(isFavorite = favoriteIds.contains(it.id)) }
         }
+        source.filterNot { station ->
+            hiddenIds.contains(station.id) ||
+                (!station.isCustom && blockedUrls.contains(SettingsRepository.normalizeBlockKey(station.streamUrl)))
+        }
     }
 
     suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
-        if (dao.count() == 0) {
-            dao.upsertAll(SeedStations.defaultStations.map { it.toEntity() })
+        // Remove retired dead seed stations (unless the user saved a custom override)
+        dao.deleteNonCustomByIds(listOf("et_fana_98"))
+        // Refresh curated seed definitions so rotated URLs/backups update automatically
+        // without overwriting user-added or user-overridden custom stations or favorites.
+        val customIds = dao.getCustomIds().toSet()
+        val seedsToUpsert = SeedStations.defaultStations
+            .filterNot { customIds.contains(it.id) }
+            .map { it.toEntity() }
+        if (seedsToUpsert.isNotEmpty()) {
+            dao.upsertAll(seedsToUpsert)
         }
     }
 
     suspend fun refreshRemoteDirectory(): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val remote = remoteFetcher.fetchAll()
+            val existingBlocked = settingsRepository.blockedUrlsFlow.first()
+            val fetchResult = remoteFetcher.fetchAll(blockedUrlKeys = existingBlocked)
+            if (fetchResult.deadUrlKeys.isNotEmpty()) {
+                settingsRepository.blockStreamUrls(fetchResult.deadUrlKeys)
+            }
+            val effectiveBlocked = existingBlocked + fetchResult.deadUrlKeys
+            val remote = fetchResult.stations
+            val customIds = dao.getCustomIds().toSet()
+            val seedsToUpsert = SeedStations.defaultStations.filterNot { customIds.contains(it.id) }
             if (remote.isNotEmpty()) {
-                val seedUrls = SeedStations.defaultStations.map { it.streamUrl.lowercase() }.toSet()
-                val filtered = remote.filterNot { seedUrls.contains(it.streamUrl.lowercase()) }
+                val seedKeys = SeedStations.defaultStations
+                    .flatMap { listOf(it.streamUrl, it.backupStreamUrl) }
+                    .filter { it.isNotBlank() }
+                    .map(SettingsRepository::normalizeBlockKey)
+                    .toSet()
+                val filtered = remote.filterNot {
+                    val key = SettingsRepository.normalizeBlockKey(it.streamUrl)
+                    seedKeys.contains(key) ||
+                        customIds.contains(it.id) ||
+                        effectiveBlocked.contains(key)
+                }
                 dao.clearRemoteCache()
-                dao.upsertAll(SeedStations.defaultStations.map { it.toEntity() })
+                if (seedsToUpsert.isNotEmpty()) {
+                    dao.upsertAll(seedsToUpsert.map { it.toEntity() })
+                }
                 dao.upsertAll(filtered.map { it.toEntity() })
                 filtered.size + SeedStations.defaultStations.size
             } else {
+                if (seedsToUpsert.isNotEmpty()) {
+                    dao.upsertAll(seedsToUpsert.map { it.toEntity() })
+                }
                 SeedStations.defaultStations.size
             }
         }
@@ -89,8 +130,32 @@ class StationRepository(
         station
     }
 
-    suspend fun removeCustomStation(stationId: String) = withContext(Dispatchers.IO) {
-        dao.deleteCustom(stationId)
+    suspend fun deleteStation(station: Station) = withContext(Dispatchers.IO) {
+        if (station.isCustom) {
+            dao.deleteCustom(station.id)
+            settingsRepository.setFavorite(station.id, false)
+        } else {
+            settingsRepository.hideStation(station.id)
+            settingsRepository.blockStreamUrl(station.streamUrl)
+        }
+    }
+
+    suspend fun blockStation(station: Station) = withContext(Dispatchers.IO) {
+        if (station.isCustom) {
+            dao.deleteCustom(station.id)
+            settingsRepository.setFavorite(station.id, false)
+        } else {
+            settingsRepository.hideStation(station.id)
+        }
+        settingsRepository.blockStreamUrl(station.streamUrl)
+    }
+
+    suspend fun restoreHiddenStations() = withContext(Dispatchers.IO) {
+        settingsRepository.restoreHiddenStations()
+    }
+
+    suspend fun clearBlockedUrls() = withContext(Dispatchers.IO) {
+        settingsRepository.clearBlockedUrls()
     }
 
     suspend fun toggleFavorite(stationId: String) {

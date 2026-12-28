@@ -53,7 +53,7 @@ fun RadioScreen(
     onPlayStation: (Station) -> Unit,
     onToggleFavorite: (Station) -> Unit,
     onEditCustom: (Station) -> Unit,
-    onRemoveCustom: (String) -> Unit,
+    onDeleteStation: (Station) -> Unit,
     onSearchChange: (String) -> Unit,
     onFilterSelected: (StationFilter) -> Unit,
     onRefreshClick: () -> Unit,
@@ -172,7 +172,7 @@ fun RadioScreen(
                     onPlayClick = { onPlayStation(station) },
                     onFavoriteClick = { onToggleFavorite(station) },
                     onEditCustomClick = if (station.isCustom) ({ onEditCustom(station) }) else null,
-                    onRemoveCustomClick = if (station.isCustom) ({ onRemoveCustom(station.id) }) else null,
+                    onDeleteClick = { onDeleteStation(station) },
                 )
             }
         }

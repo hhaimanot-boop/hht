@@ -56,7 +56,7 @@ data class Station(
             "FM Radio"
         }
         if (bitrateKbps > 0) parts += "$bitrateKbps kilobits per second"
-        if (isFavorite) parts += "Saved in favorites"
+        if (isFavorite) parts += "In favorites"
         if (isPlaying) parts += "Currently playing"
         return parts.joinToString(", ")
     }

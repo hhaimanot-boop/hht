@@ -22,7 +22,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Brightness2
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,8 +58,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -86,6 +96,9 @@ fun NowPlayingSheet(
     onToggleFavorite: (Station) -> Unit,
     onToggleAudioOnly: (Boolean) -> Unit,
     onRetry: (useBackup: Boolean) -> Unit,
+    onReplaceStreamUrl: (Station) -> Unit,
+    onDeleteStation: (Station) -> Unit,
+    onBlockStation: (Station) -> Unit,
     onActivateScreenCurtain: () -> Unit,
     onSetSleepTimer: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -137,13 +150,24 @@ fun NowPlayingSheet(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.secondary,
                 )
+                val favLabel = stringResource(R.string.cd_favorite_station, station.name)
+                val favState = stringResource(
+                    if (isFavorite) R.string.state_favorite_on else R.string.state_favorite_off,
+                )
                 IconButton(
                     onClick = { onToggleFavorite(station) },
-                    modifier = Modifier.testTag("now_playing_favorite_button"),
+                    modifier = Modifier
+                        .testTag("now_playing_favorite_button")
+                        .semantics {
+                            role = Role.Switch
+                            toggleableState = if (isFavorite) ToggleableState.On else ToggleableState.Off
+                            contentDescription = favLabel
+                            stateDescription = favState
+                        },
                 ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                        contentDescription = stringResource(R.string.cd_toggle_favorite, station.name),
+                        contentDescription = null,
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(28.dp),
                     )
@@ -265,6 +289,8 @@ fun NowPlayingSheet(
 
             // TV Audio-Only vs Video Toggle Button (Signature Feature)
             if (station.type == StationType.TV) {
+                val enabledText = stringResource(R.string.state_enabled)
+                val disabledText = stringResource(R.string.state_disabled)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -286,6 +312,11 @@ fun NowPlayingSheet(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 52.dp)
+                            .semantics {
+                                role = Role.RadioButton
+                                selected = playbackState.isAudioOnlyTv
+                                stateDescription = if (playbackState.isAudioOnlyTv) enabledText else disabledText
+                            }
                             .testTag("mode_audio_only_button"),
                     ) {
                         Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -308,6 +339,11 @@ fun NowPlayingSheet(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 52.dp)
+                            .semantics {
+                                role = Role.RadioButton
+                                selected = !playbackState.isAudioOnlyTv
+                                stateDescription = if (!playbackState.isAudioOnlyTv) enabledText else disabledText
+                            }
                             .testTag("mode_video_button"),
                     ) {
                         Icon(Icons.Filled.LiveTv, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -319,30 +355,66 @@ fun NowPlayingSheet(
 
             // Error Recovery Actions
             if (errorState != null) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = { onRetry(false) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp)
-                            .testTag("retry_stream_button"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(stringResource(R.string.btn_retry))
-                    }
-                    if (errorState.hasBackup) {
-                        OutlinedButton(
-                            onClick = { onRetry(true) },
+                        Button(
+                            onClick = { onRetry(false) },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 50.dp)
-                                .testTag("backup_stream_button"),
+                                .testTag("retry_stream_button"),
                         ) {
-                            Text(stringResource(R.string.backup_stream_label))
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.btn_retry))
+                        }
+                        if (errorState.hasBackup) {
+                            OutlinedButton(
+                                onClick = { onRetry(true) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 50.dp)
+                                    .testTag("backup_stream_button"),
+                            ) {
+                                Text(stringResource(R.string.backup_stream_label))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onReplaceStreamUrl(station) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 50.dp)
+                                .testTag("replace_stream_url_button"),
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.btn_update_url))
+                        }
+                        OutlinedButton(
+                            onClick = { onBlockStation(station) },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 50.dp)
+                                .testTag("block_dead_station_button"),
+                        ) {
+                            Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.btn_block_dead))
                         }
                     }
                 }
@@ -469,6 +541,22 @@ fun NowPlayingSheet(
                     Spacer(Modifier.size(4.dp))
                     Text("Stop")
                 }
+            }
+
+            OutlinedButton(
+                onClick = { onDeleteStation(station) },
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .testTag("player_delete_station_button"),
+            ) {
+                Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(stringResource(R.string.btn_delete_station))
             }
 
             // Live Data Savings Strip

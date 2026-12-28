@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Hearing
@@ -34,8 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AppSettings
@@ -57,7 +61,7 @@ fun TvScreen(
     onToggleFavorite: (Station) -> Unit,
     onToggleAudioOnlyDefault: (Boolean) -> Unit,
     onEditCustom: (Station) -> Unit,
-    onRemoveCustom: (String) -> Unit,
+    onDeleteStation: (Station) -> Unit,
     onSearchChange: (String) -> Unit,
     onFilterSelected: (StationFilter) -> Unit,
     onRefreshClick: () -> Unit,
@@ -73,10 +77,22 @@ fun TvScreen(
     ) {
         // Prominent Audio-Only TV Battery Saver Banner
         item(key = "audio_only_card") {
+            val audioOnlyStateText = stringResource(
+                if (settings.audioOnlyTvDefault) R.string.state_audio_only_on else R.string.state_audio_only_off,
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("tv_audio_only_banner"),
+                    .testTag("tv_audio_only_banner")
+                    .semantics {
+                        contentDescription = "TV Audio-Only mode"
+                        stateDescription = audioOnlyStateText
+                    }
+                    .toggleable(
+                        value = settings.audioOnlyTvDefault,
+                        role = Role.Switch,
+                        onValueChange = onToggleAudioOnlyDefault,
+                    ),
                 shape = MaterialTheme.shapes.large,
                 color = if (settings.audioOnlyTvDefault) {
                     MaterialTheme.colorScheme.secondaryContainer
@@ -142,7 +158,7 @@ fun TvScreen(
                     }
                     Switch(
                         checked = settings.audioOnlyTvDefault,
-                        onCheckedChange = onToggleAudioOnlyDefault,
+                        onCheckedChange = null,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
                             checkedTrackColor = MaterialTheme.colorScheme.secondary,
@@ -244,7 +260,7 @@ fun TvScreen(
                     onFavoriteClick = { onToggleFavorite(station) },
                     onAudioOnlyPlayClick = { onPlayStation(station, true) },
                     onEditCustomClick = if (station.isCustom) ({ onEditCustom(station) }) else null,
-                    onRemoveCustomClick = if (station.isCustom) ({ onRemoveCustom(station.id) }) else null,
+                    onDeleteClick = { onDeleteStation(station) },
                 )
             }
         }
